@@ -19,7 +19,7 @@ const TEMPLATE: &str = r#"# uitdraai configuration. Every key is optional; comma
 # Where exports go by default, instead of next to the Markdown file.
 # export_dir = "/home/you/Documents"
 
-# What Ctrl+E and the export button produce: "pdf" or "html".
+# What Ctrl+E and the export button produce: "pdf", "html" or "epub".
 # default_export = "pdf"
 
 # Command for "Open in editor"; the file is appended. Default: the desktop's app for Markdown.
@@ -65,6 +65,7 @@ pub enum ExportFormat {
     #[default]
     Pdf,
     Html,
+    Epub,
 }
 
 #[cfg_attr(
@@ -77,6 +78,7 @@ impl ExportFormat {
         match self {
             Self::Pdf => "PDF",
             Self::Html => "HTML",
+            Self::Epub => "EPUB",
         }
     }
 
@@ -85,6 +87,7 @@ impl ExportFormat {
         match self {
             Self::Pdf => "pdf",
             Self::Html => "html",
+            Self::Epub => "epub",
         }
     }
 }
@@ -157,6 +160,16 @@ mod tests {
         assert_eq!(config.editor, Some(vec!["hx".to_owned()]));
         assert!(config.disable_dmabuf);
         assert_eq!(config.default_export, ExportFormat::Html);
+    }
+
+    #[test]
+    fn epub_is_an_export_format() {
+        let path = temp_dir("epub").join("config.toml");
+        fs::write(&path, "default_export = \"epub\"\n").unwrap();
+        assert_eq!(
+            load(Some(&path)).unwrap().default_export,
+            ExportFormat::Epub
+        );
     }
 
     #[test]
