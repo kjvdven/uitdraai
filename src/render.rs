@@ -27,6 +27,8 @@ pub struct Heading {
 pub struct Rendered {
     pub html: String,
     pub headings: Vec<Heading>,
+    /// Image URLs as written in the Markdown, for exports that bundle them.
+    pub images: Vec<String>,
 }
 
 static ADAPTER: LazyLock<SyntectAdapter> =
@@ -107,12 +109,23 @@ pub fn render_fragment(markdown: &str, allow_html: bool) -> Rendered {
             _ => None,
         })
         .collect();
+    let images = root
+        .descendants()
+        .filter_map(|node| match &node.data.borrow().value {
+            NodeValue::Image(link) => Some(link.url.clone()),
+            _ => None,
+        })
+        .collect();
     let mut html = String::new();
     // Writing into a String cannot fail; an error here would be a comrak bug.
     if format_html_with_plugins(root, options, &mut html, &plugins).is_err() {
         html.clear();
     }
-    Rendered { html, headings }
+    Rendered {
+        html,
+        headings,
+        images,
+    }
 }
 
 /// Renders Markdown to a complete HTML page with the given CSS inlined.
@@ -125,6 +138,7 @@ pub fn render_page(markdown: &str, css: &str, opts: RenderOptions) -> Rendered {
     let Rendered {
         html: body,
         headings,
+        images,
     } = render_fragment(markdown, opts.allow_html);
     let html = format!(
         r#"<!DOCTYPE html>
@@ -143,7 +157,11 @@ pub fn render_page(markdown: &str, css: &str, opts: RenderOptions) -> Rendered {
 </html>
 "#
     );
-    Rendered { html, headings }
+    Rendered {
+        html,
+        headings,
+        images,
+    }
 }
 
 #[cfg(test)]
@@ -257,5 +275,11 @@ mod tests {
         );
         assert!(rendered.html.contains("<h3 id=\"bold-step\">"));
         assert!(rendered.html.contains("<h2 id=\"setup-1\">"));
+    }
+
+    #[test]
+    fn collects_image_urls() {
+        let rendered = render_fragment("![a](img/a.png) and ![b](https://x.test/b.png)", false);
+        assert_eq!(rendered.images, ["img/a.png", "https://x.test/b.png"]);
     }
 }

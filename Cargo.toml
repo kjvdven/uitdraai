@@ -24,6 +24,10 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", optional = true }
 toml = "1.1.6"
 webkit6 = { version = "0.6.1", optional = true }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+roxmltree = "0.21.2"
 
 [features]
 default = ["gui"]
