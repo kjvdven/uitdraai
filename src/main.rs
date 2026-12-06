@@ -15,11 +15,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 
 use crate::render::{RenderOptions, Rendered};
 
-/// Lightweight Markdown previewer with PDF export.
+/// Lightweight Markdown previewer with PDF and EPUB export.
 #[derive(Parser)]
 #[command(version, args_conflicts_with_subcommands = true)]
 struct Cli {
@@ -70,13 +70,27 @@ enum Command {
         #[arg(short, long, value_name = "PATH")]
         output: Option<PathBuf>,
     },
-    /// Export Markdown to PDF
+    /// Export Markdown to PDF or EPUB
+    #[command(group(ArgGroup::new("format").required(true).args(["pdf", "epub"])))]
     Export {
         file: PathBuf,
 
         /// Export to PDF (via weasyprint)
-        #[arg(long, required = true)]
+        #[arg(long)]
         pdf: bool,
+
+        /// Export to EPUB (raw HTML is always stripped, even with --allow-html)
+        #[arg(long)]
+        epub: bool,
+
+        /// EPUB title (default: the first heading, or else the file name)
+        // `requires = "epub"` would always pass: a bool flag counts as present.
+        #[arg(long, conflicts_with = "pdf")]
+        title: Option<String>,
+
+        /// EPUB author (default: your full name from /etc/passwd, or else $USER)
+        #[arg(long, conflicts_with = "pdf")]
+        author: Option<String>,
 
         /// Output directory (default: next to the Markdown file)
         #[arg(short, long, value_name = "DIR")]
@@ -116,14 +130,34 @@ fn main() -> Result<()> {
         Some(Command::Export {
             file,
             pdf: _,
+            epub,
+            title,
+            author,
             output,
             watch,
         }) => {
             let export = || -> Result<()> {
                 let dir = output.as_deref().or(config.export_dir.as_deref());
-                let pdf = default_pdf_path(&file, dir)?;
-                export_file(&file, &pdf, &cli.global, theme_dir.as_deref())?;
-                eprintln!("wrote {}", pdf.display());
+                let path = if epub {
+                    let path = default_export_path(&file, dir, "epub")?;
+                    let skipped = export_epub_file(
+                        &file,
+                        &path,
+                        title.as_deref(),
+                        author.as_deref(),
+                        &cli.global,
+                        theme_dir.as_deref(),
+                    )?;
+                    for image in skipped {
+                        eprintln!("skipped image {image}");
+                    }
+                    path
+                } else {
+                    let path = default_export_path(&file, dir, "pdf")?;
+                    export_file(&file, &path, &cli.global, theme_dir.as_deref())?;
+                    path
+                };
+                eprintln!("wrote {}", path.display());
                 Ok(())
             };
             export()?;
@@ -260,7 +294,7 @@ fn open_preview(
             None => Some(global.theme.clone().unwrap_or_else(|| "default".to_owned())),
         },
         stylesheets,
-        default_pdf: default_pdf_path(&file, preview.config.export_dir.as_deref())?,
+        default_pdf: default_export_path(&file, preview.config.export_dir.as_deref(), "pdf")?,
         editor: preview.config.editor,
         default_export: preview.config.default_export,
         config_path: preview.config_path,
@@ -301,8 +335,8 @@ fn open_preview(
     anyhow::bail!("built without the preview window; use `uitdraai render` or `uitdraai export`")
 }
 
-/// Where `export` writes by default: `<name>.pdf` in `output`, or next to the Markdown file.
-fn default_pdf_path(file: &Path, output: Option<&Path>) -> Result<PathBuf> {
+/// Where `export` writes by default: `<name>.<extension>` in `output`, or next to the Markdown file.
+fn default_export_path(file: &Path, output: Option<&Path>, extension: &str) -> Result<PathBuf> {
     let file =
         fs::canonicalize(file).with_context(|| format!("cannot resolve {}", file.display()))?;
     let dir = match output {
@@ -311,7 +345,7 @@ fn default_pdf_path(file: &Path, output: Option<&Path>) -> Result<PathBuf> {
             .parent()
             .context("Markdown file has no parent directory")?,
     };
-    let name = file.with_extension("pdf");
+    let name = file.with_extension(extension);
     Ok(dir.join(name.file_name().context("no file name")?))
 }
 
@@ -329,6 +363,43 @@ fn export_file(
         .context("Markdown file has no parent directory")?;
     timed(global.timing, "export", || {
         export::export_pdf(&html, base_dir, pdf, global.allow_remote)
+    })
+}
+
+/// Exports the file to EPUB and returns the images it left out.
+fn export_epub_file(
+    file: &Path,
+    epub: &Path,
+    title: Option<&str>,
+    author: Option<&str>,
+    global: &GlobalOpts,
+    theme_dir: Option<&Path>,
+) -> Result<Vec<String>> {
+    let markdown = timed(global.timing, "read", || {
+        fs::read_to_string(file).with_context(|| format!("cannot read {}", file.display()))
+    })?;
+    let css = timed(global.timing, "theme", || {
+        theme::resolve(global.css.as_deref(), global.theme.as_deref(), theme_dir)
+    })?;
+    // Raw HTML could break the XHTML, and readers refuse a book that isn't well-formed.
+    let rendered = timed(global.timing, "render", || {
+        render::render_fragment(&markdown, false)
+    });
+    let file =
+        fs::canonicalize(file).with_context(|| format!("cannot resolve {}", file.display()))?;
+    let base_dir = file
+        .parent()
+        .context("Markdown file has no parent directory")?;
+    let title = title.map_or_else(|| export::default_title(&rendered, &file), str::to_owned);
+    let author = author.map_or_else(export::default_author, str::to_owned);
+    let book = export::Book {
+        title: &title,
+        author: &author,
+        css: &css,
+        rendered: &rendered,
+    };
+    timed(global.timing, "export", || {
+        export::export_epub(&book, base_dir, epub)
     })
 }
 

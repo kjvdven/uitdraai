@@ -225,3 +225,122 @@ fn invalid_config_names_the_bad_key() {
     assert!(!out.status.success());
     assert!(String::from_utf8(out.stderr).unwrap().contains("thme"));
 }
+
+/// Opens an exported EPUB for reading.
+fn read_epub(path: &PathBuf) -> zip::ZipArchive<fs::File> {
+    zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap()
+}
+
+fn entry_text(epub: &mut zip::ZipArchive<fs::File>, name: &str) -> String {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut epub.by_name(name).unwrap(), &mut text).unwrap();
+    text
+}
+
+#[test]
+fn export_epub_writes_valid_xml_for_kitchen_sink() {
+    let dir = temp_dir("epub");
+    let out = uitdraai(
+        &dir,
+        &[
+            "export",
+            "tests/fixtures/kitchen-sink.md",
+            "--epub",
+            "--author",
+            "A & B",
+            "-o",
+            dir.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut epub = read_epub(&dir.join("kitchen-sink.epub"));
+
+    let first = epub.by_index(0).unwrap();
+    assert_eq!(first.name().unwrap(), "mimetype");
+    assert_eq!(first.compression(), zip::CompressionMethod::Stored);
+    drop(first);
+    assert_eq!(entry_text(&mut epub, "mimetype"), "application/epub+zip");
+
+    for name in [
+        "META-INF/container.xml",
+        "OEBPS/content.opf",
+        "OEBPS/nav.xhtml",
+        "OEBPS/content.xhtml",
+    ] {
+        let text = entry_text(&mut epub, name);
+        // `<!DOCTYPE html>` is valid XHTML but roxmltree rejects DTDs by default.
+        let options = roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        };
+        if let Err(err) = roxmltree::Document::parse_with_options(&text, options) {
+            panic!("{name} is not well-formed XML: {err}");
+        }
+    }
+    let opf = entry_text(&mut epub, "OEBPS/content.opf");
+    assert!(opf.contains("<dc:title>Kitchen sink</dc:title>"));
+    assert!(opf.contains("<dc:creator>A &amp; B</dc:creator>"));
+    let content = entry_text(&mut epub, "OEBPS/content.xhtml");
+    assert!(content.contains("content=\"default-src 'none';"));
+}
+
+#[test]
+fn export_epub_bundles_local_images_and_reports_the_rest() {
+    let dir = temp_dir("epub-images");
+    fs::create_dir_all(dir.join("img")).unwrap();
+    fs::write(dir.join("img/a b.png"), b"png").unwrap();
+    let md = dir.join("notes.md");
+    fs::write(
+        &md,
+        "![a](img/a%20b.png) ![gone](missing.png) ![up](../up.png) ![far](https://x.test/r.png)",
+    )
+    .unwrap();
+
+    let out = uitdraai(
+        &dir,
+        &["export", md.to_str().unwrap(), "--epub", "--title", "Notes"],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("missing.png: file not found"));
+    assert!(stderr.contains("../up.png: outside the Markdown file's folder"));
+    assert!(stderr.contains("https://x.test/r.png: remote images are not bundled"));
+
+    let mut epub = read_epub(&dir.join("notes.epub"));
+    assert_eq!(entry_text(&mut epub, "OEBPS/img/a b.png"), "png");
+    let opf = entry_text(&mut epub, "OEBPS/content.opf");
+    assert!(opf.contains("href=\"img/a%20b.png\" media-type=\"image/png\""));
+    assert!(opf.contains("<dc:title>Notes</dc:title>"));
+}
+
+#[test]
+fn export_epub_strips_raw_html_even_when_allowed() {
+    let dir = temp_dir("epub-html");
+    let md = dir.join("notes.md");
+    fs::write(&md, "<b>bold<br></b>").unwrap();
+
+    let out = uitdraai(
+        &dir,
+        &["export", md.to_str().unwrap(), "--epub", "--allow-html"],
+    );
+    assert!(out.status.success());
+    let content = entry_text(
+        &mut read_epub(&dir.join("notes.epub")),
+        "OEBPS/content.xhtml",
+    );
+    assert!(!content.contains("<b>"));
+}
+
+#[test]
+fn title_needs_epub() {
+    let dir = temp_dir("title-pdf");
+    let out = uitdraai(
+        &dir,
+        &["export", "tests/fixtures/math.md", "--pdf", "--title", "x"],
+    );
+    assert!(!out.status.success());
+}
