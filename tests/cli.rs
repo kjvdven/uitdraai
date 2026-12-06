@@ -316,6 +316,24 @@ fn export_epub_bundles_local_images_and_reports_the_rest() {
 }
 
 #[test]
+fn export_epub_strips_raw_html_even_when_allowed() {
+    let dir = temp_dir("epub-html");
+    let md = dir.join("notes.md");
+    fs::write(&md, "<b>bold<br></b>").unwrap();
+
+    let out = uitdraai(
+        &dir,
+        &["export", md.to_str().unwrap(), "--epub", "--allow-html"],
+    );
+    assert!(out.status.success());
+    let content = entry_text(
+        &mut read_epub(&dir.join("notes.epub")),
+        "OEBPS/content.xhtml",
+    );
+    assert!(!content.contains("<b>"));
+}
+
+#[test]
 fn title_needs_epub() {
     let dir = temp_dir("title-pdf");
     let out = uitdraai(

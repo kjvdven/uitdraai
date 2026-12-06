@@ -79,7 +79,7 @@ enum Command {
         #[arg(long)]
         pdf: bool,
 
-        /// Export to EPUB
+        /// Export to EPUB (raw HTML is always stripped, even with --allow-html)
         #[arg(long)]
         epub: bool,
 
@@ -381,8 +381,9 @@ fn export_epub_file(
     let css = timed(global.timing, "theme", || {
         theme::resolve(global.css.as_deref(), global.theme.as_deref(), theme_dir)
     })?;
+    // Raw HTML could break the XHTML, and readers refuse a book that isn't well-formed.
     let rendered = timed(global.timing, "render", || {
-        render::render_fragment(&markdown, global.allow_html)
+        render::render_fragment(&markdown, false)
     });
     let file =
         fs::canonicalize(file).with_context(|| format!("cannot resolve {}", file.display()))?;
