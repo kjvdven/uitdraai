@@ -409,15 +409,26 @@ fn export_epub_file(
     let css = timed(global.timing, "theme", || {
         theme::resolve(global.css.as_deref(), global.theme.as_deref(), theme_dir)
     })?;
-    // Raw HTML could break the XHTML, and readers refuse a book that isn't well-formed.
-    let rendered = timed(global.timing, "render", || {
-        render::render_fragment(&markdown, false)
-    });
     let file =
         fs::canonicalize(file).with_context(|| format!("cannot resolve {}", file.display()))?;
     let base_dir = file
         .parent()
         .context("Markdown file has no parent directory")?;
+    // Raw HTML could break the XHTML, and readers refuse a book that isn't well-formed.
+    let rendered = timed(global.timing, "render", || {
+        render::render_fragment(&markdown, false)
+    });
+    let (images, skipped) = export::book_images(&rendered.images, base_dir);
+    // Images from outside the folder only get their new URL in a second render.
+    let rendered = if images.iter().any(|image| image.moved) {
+        timed(global.timing, "render", || {
+            render::render_fragment_with(&markdown, false, &|url| {
+                export::moved_image_url(&images, base_dir, url)
+            })
+        })
+    } else {
+        rendered
+    };
     let title = title.map_or_else(|| export::default_title(&rendered, &file), str::to_owned);
     let author = author.map_or_else(export::default_author, str::to_owned);
     let book = export::Book {
@@ -425,10 +436,10 @@ fn export_epub_file(
         author: &author,
         css: &css,
         rendered: &rendered,
+        images: &images,
     };
-    timed(global.timing, "export", || {
-        export::export_epub(&book, base_dir, epub)
-    })
+    timed(global.timing, "export", || export::export_epub(&book, epub))?;
+    Ok(skipped)
 }
 
 /// Renders the file to a complete page.
