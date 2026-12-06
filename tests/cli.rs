@@ -284,6 +284,8 @@ fn export_epub_writes_valid_xml_for_kitchen_sink() {
     let opf = entry_text(&mut epub, "OEBPS/content.opf");
     assert!(opf.contains("<dc:title>Kitchen sink</dc:title>"));
     assert!(opf.contains("<dc:creator>A &amp; B</dc:creator>"));
+    let content = entry_text(&mut epub, "OEBPS/content.xhtml");
+    assert!(content.contains("content=\"default-src 'none';"));
 }
 
 #[test]

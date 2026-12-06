@@ -194,6 +194,7 @@ pub fn export_epub(book: &Book, base_dir: &Path, output: &Path) -> Result<Vec<St
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
 <meta charset="utf-8"/>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data:; style-src 'self' 'unsafe-inline'"/>
 <title>{title}</title>
 <link rel="stylesheet" href="style.css"/>
 </head>

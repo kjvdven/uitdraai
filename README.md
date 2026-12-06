@@ -11,7 +11,7 @@ Lightweight Markdown previewer for Linux, Wayland-first (niri, Hyprland). Live p
 ## Features
 
 - Live reload on save that keeps your scroll position
-- PDF export with print CSS (A4, page numbers, sensible page breaks) and standalone HTML export
+- PDF export with print CSS (A4, page numbers, sensible page breaks), EPUB export and standalone HTML export
 - Themes: a built-in `default`, your own in `~/.config/uitdraai/themes/`; saving your own theme or `--css` file restyles the preview in place
 - Code highlighting, tables, task lists and footnotes (GitHub Flavored Markdown)
 - Math: `$E = mc^2$` inline and `$$...$$` on its own line, rendered to SVG with KaTeX fonts, no JavaScript
@@ -54,6 +54,7 @@ uitdraai notes.md                      # open the preview window
 uitdraai render notes.md -o notes.html # HTML to a file (or stdout)
 uitdraai export notes.md --pdf         # notes.pdf next to notes.md
 uitdraai export notes.md --pdf --watch # re-export on every save
+uitdraai export notes.md --epub        # notes.epub; --title and --author override the defaults
 uitdraai themes                        # list themes
 uitdraai themes --dump default > ~/.config/uitdraai/themes/mine.css
 ```
