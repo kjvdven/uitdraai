@@ -22,6 +22,7 @@ type PageHook = Box<dyn Fn(Option<&str>) -> Result<Rendered> + Send + Sync>;
 type CssHook = Box<dyn Fn(Option<&str>) -> Result<String> + Send + Sync>;
 type ExportHook = Box<dyn Fn(&Path, Option<&str>) -> Result<()> + Send + Sync>;
 type PathHook = Box<dyn Fn(&Path) -> Result<()> + Send + Sync>;
+type EpubHook = Box<dyn Fn(&Path, Option<&str>, &str, &str) -> Result<Vec<String>> + Send + Sync>;
 
 /// Work the window hands off to the rest of the app. Rendering and export run off the GTK thread.
 ///
@@ -37,6 +38,10 @@ pub struct Hooks {
     pub export_pdf: ExportHook,
     /// Writes the complete HTML page to the given path.
     pub export_html: ExportHook,
+    /// Returns the EPUB title and author to prefill the export popup with.
+    pub epub_defaults: Box<dyn Fn() -> Result<(String, String)> + Send + Sync>,
+    /// Exports the file to EPUB with a title and author; returns the images it left out.
+    pub export_epub: EpubHook,
     /// Opens another Markdown file in a new window.
     pub open: PathHook,
 }
@@ -206,6 +211,7 @@ pub fn run(file: PathBuf, options: Options, hooks: Hooks) -> Result<()> {
         let export_formats = gio::Menu::new();
         export_formats.append(Some("Export _PDF"), Some("win.export-pdf"));
         export_formats.append(Some("Export _HTML"), Some("win.export-html"));
+        export_formats.append(Some("Export _EPUB"), Some("win.export-epub"));
         let export_menu = gtk::MenuButton::builder()
             .menu_model(&export_formats)
             .tooltip_text("Choose export format")
@@ -357,8 +363,113 @@ impl Ctx {
         });
     }
 
-    /// Asks where to save, then exports to `format` with the current theme.
+    /// Exports to `format` with the current theme; an EPUB first asks for title and author.
     fn export(&self, window: &gtk::ApplicationWindow, format: ExportFormat) {
+        if format != ExportFormat::Epub {
+            self.save_export(window, format, None);
+            return;
+        }
+        let (ctx, window) = (self.clone(), window.clone());
+        glib::spawn_future_local(async move {
+            let hooks = Arc::clone(&ctx.hooks);
+            match gio::spawn_blocking(move || (hooks.epub_defaults)()).await {
+                Ok(Ok((title, author))) => ctx.ask_book_details(&window, &title, &author),
+                Ok(Err(err)) => ctx.status.set(&format!("Error: {err:#}")),
+                Err(_) => ctx.status.set("Error: rendering panicked"),
+            }
+        });
+    }
+
+    /// A small modal window for the EPUB's title and author, then the save dialog.
+    fn ask_book_details(&self, window: &gtk::ApplicationWindow, title: &str, author: &str) {
+        let title_entry = gtk::Entry::builder()
+            .text(title)
+            .activates_default(true)
+            .hexpand(true)
+            .build();
+        let author_entry = gtk::Entry::builder()
+            .text(author)
+            .activates_default(true)
+            .build();
+        let grid = gtk::Grid::builder()
+            .row_spacing(8)
+            .column_spacing(12)
+            .build();
+        for (row, (text, entry)) in [("_Title", &title_entry), ("_Author", &author_entry)]
+            .into_iter()
+            .enumerate()
+        {
+            let label = gtk::Label::builder()
+                .label(text)
+                .use_underline(true)
+                .mnemonic_widget(entry)
+                .xalign(1.0)
+                .build();
+            grid.attach(&label, 0, row as i32, 1, 1);
+            grid.attach(entry, 1, row as i32, 1, 1);
+        }
+        let cancel = gtk::Button::with_mnemonic("_Cancel");
+        let next = gtk::Button::builder()
+            .label("C_ontinue")
+            .use_underline(true)
+            .css_classes(["suggested-action"])
+            .build();
+        let buttons = gtk::Box::builder()
+            .spacing(8)
+            .halign(gtk::Align::End)
+            .build();
+        buttons.append(&cancel);
+        buttons.append(&next);
+        let content = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(16)
+            .margin_start(16)
+            .margin_end(16)
+            .margin_top(16)
+            .margin_bottom(16)
+            .build();
+        content.append(&grid);
+        content.append(&buttons);
+        let dialog = gtk::Window::builder()
+            .title("Export EPUB")
+            .transient_for(window)
+            .modal(true)
+            .resizable(false)
+            .default_width(420)
+            .default_widget(&next)
+            .child(&content)
+            .build();
+        let escape = gtk::ShortcutController::new();
+        escape.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("Escape"),
+            Some(gtk::NamedAction::new("window.close")),
+        ));
+        dialog.add_controller(escape);
+
+        let weak = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(dialog) = weak.upgrade() {
+                dialog.close();
+            }
+        });
+        let (ctx, window, weak) = (self.clone(), window.clone(), dialog.downgrade());
+        next.connect_clicked(move |_| {
+            let details = (title_entry.text().into(), author_entry.text().into());
+            if let Some(dialog) = weak.upgrade() {
+                dialog.close();
+            }
+            ctx.save_export(&window, ExportFormat::Epub, Some(details));
+        });
+        dialog.present();
+    }
+
+    /// Asks where to save, then exports. `details` is the EPUB's title and author.
+    fn save_export(
+        &self,
+        window: &gtk::ApplicationWindow,
+        format: ExportFormat,
+        details: Option<(String, String)>,
+    ) {
         let label = format.label();
         let default = self.default_pdf.with_extension(format.extension());
         let mut dialog = gtk::FileDialog::builder().title(format!("Export {label}"));
@@ -380,20 +491,29 @@ impl Ctx {
                 let theme = ctx.theme.borrow().clone();
                 glib::spawn_future_local(async move {
                     let (hooks, target) = (Arc::clone(&ctx.hooks), path.clone());
-                    let export = move || {
-                        let hook = match format {
-                            ExportFormat::Pdf => &hooks.export_pdf,
-                            ExportFormat::Html => &hooks.export_html,
-                        };
-                        hook(&target, theme.as_deref())
+                    let export = move || match format {
+                        ExportFormat::Pdf => {
+                            (hooks.export_pdf)(&target, theme.as_deref()).map(|()| Vec::new())
+                        }
+                        ExportFormat::Html => {
+                            (hooks.export_html)(&target, theme.as_deref()).map(|()| Vec::new())
+                        }
+                        ExportFormat::Epub => {
+                            let (title, author) = details.unwrap_or_default();
+                            (hooks.export_epub)(&target, theme.as_deref(), &title, &author)
+                        }
                     };
                     match gio::spawn_blocking(export).await {
-                        Ok(Ok(())) => {
-                            ctx.status.set(&format!(
-                                "{label} saved {}: {}",
-                                clock(),
-                                path.display()
-                            ));
+                        Ok(Ok(skipped)) => {
+                            let mut message =
+                                format!("{label} saved {}: {}", clock(), path.display());
+                            if !skipped.is_empty() {
+                                message.push_str(&format!(
+                                    " (skipped images: {})",
+                                    skipped.join("; ")
+                                ));
+                            }
+                            ctx.status.set(&message);
                             ctx.status.show_export(path, format);
                         }
                         Ok(Err(err)) => ctx.status.set(&format!("Error: {err:#}")),
@@ -539,6 +659,9 @@ fn add_shortcuts(app: &gtk::Application, window: &gtk::ApplicationWindow, ctx: &
         }),
         action("export-html", |ctx, window| {
             ctx.export(window, ExportFormat::Html)
+        }),
+        action("export-epub", |ctx, window| {
+            ctx.export(window, ExportFormat::Epub)
         }),
         action("export-menu", |ctx, _| ctx.export_menu.popup()),
         action("headings", |ctx, _| ctx.outline.button.popup()),

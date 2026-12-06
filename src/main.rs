@@ -262,6 +262,32 @@ fn open_preview(
             )
         }
     };
+    let epub_defaults = {
+        let file = file.clone();
+        move || {
+            let markdown = fs::read_to_string(&file)
+                .with_context(|| format!("cannot read {}", file.display()))?;
+            let rendered = render::render_fragment(&markdown, false);
+            Ok((
+                export::default_title(&rendered, &file),
+                export::default_author(),
+            ))
+        }
+    };
+    let export_epub = {
+        let (file, global, theme_dir) =
+            (file.clone(), global.clone(), theme_dir.map(Path::to_owned));
+        move |epub: &Path, theme: Option<&str>, title: &str, author: &str| {
+            export_epub_file(
+                &file,
+                epub,
+                Some(title).filter(|title| !title.is_empty()),
+                Some(author),
+                &with_theme(&global, theme),
+                theme_dir.as_deref(),
+            )
+        }
+    };
     let export_html = {
         let (file, global, theme_dir) =
             (file.clone(), global.clone(), theme_dir.map(Path::to_owned));
@@ -309,6 +335,8 @@ fn open_preview(
             render_content: Box::new(render_content),
             export_pdf: Box::new(export_pdf),
             export_html: Box::new(export_html),
+            epub_defaults: Box::new(epub_defaults),
+            export_epub: Box::new(export_epub),
             open: Box::new(open),
         },
     )

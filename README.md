@@ -68,7 +68,7 @@ In the window, `Ctrl+?` lists all shortcuts. The app id is `io.github.kjvdven.ui
 ```toml
 theme = "mine"                   # default theme
 export_dir = "/home/you/PDF"     # where exports go
-default_export = "html"          # what Ctrl+E and the export button produce (default: "pdf")
+default_export = "html"          # what Ctrl+E and the export button produce: "pdf" (default), "html" or "epub"
 editor = ["ghostty", "-e", "hx"] # "Open in editor"; default is your desktop's app for Markdown
 disable_dmabuf = true            # if the window stays empty (common on NVIDIA)
 ```
