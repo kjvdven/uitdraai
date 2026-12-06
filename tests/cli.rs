@@ -290,9 +290,11 @@ fn export_epub_writes_valid_xml_for_kitchen_sink() {
 
 #[test]
 fn export_epub_bundles_local_images_and_reports_the_rest() {
-    let dir = temp_dir("epub-images");
+    let root = temp_dir("epub-images");
+    let dir = root.join("docs");
     fs::create_dir_all(dir.join("img")).unwrap();
     fs::write(dir.join("img/a b.png"), b"png").unwrap();
+    fs::write(root.join("up.png"), b"up").unwrap();
     let md = dir.join("notes.md");
     fs::write(
         &md,
@@ -307,11 +309,15 @@ fn export_epub_bundles_local_images_and_reports_the_rest() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(stderr.contains("missing.png: file not found"));
-    assert!(stderr.contains("../up.png: outside the Markdown file's folder"));
+    assert!(!stderr.contains("up.png"));
     assert!(stderr.contains("https://x.test/r.png: remote images are not bundled"));
 
     let mut epub = read_epub(&dir.join("notes.epub"));
     assert_eq!(entry_text(&mut epub, "OEBPS/img/a b.png"), "png");
+    assert_eq!(entry_text(&mut epub, "OEBPS/images/1-up.png"), "up");
+    let content = entry_text(&mut epub, "OEBPS/content.xhtml");
+    assert!(content.contains("src=\"images/1-up.png\""));
+    assert!(content.contains("src=\"img/a%20b.png\""));
     let opf = entry_text(&mut epub, "OEBPS/content.opf");
     assert!(opf.contains("href=\"img/a%20b.png\" media-type=\"image/png\""));
     assert!(opf.contains("<dc:title>Notes</dc:title>"));

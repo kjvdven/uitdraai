@@ -54,6 +54,15 @@ fn comrak_options(allow_html: bool) -> Options<'static> {
 
 /// Renders Markdown to an HTML fragment, without the surrounding page.
 pub fn render_fragment(markdown: &str, allow_html: bool) -> Rendered {
+    render_fragment_with(markdown, allow_html, &|_| None)
+}
+
+/// Like [`render_fragment`], but an image gets the URL `image_url` returns for it, if any.
+pub fn render_fragment_with(
+    markdown: &str,
+    allow_html: bool,
+    image_url: &dyn Fn(&str) -> Option<String>,
+) -> Rendered {
     let options = if allow_html {
         &*OPTIONS_UNSAFE
     } else {
@@ -66,6 +75,11 @@ pub fn render_fragment(markdown: &str, allow_html: bool) -> Rendered {
     let root = parse_document(&arena, markdown, options);
     let mut mermaid_blocks = 0;
     for node in root.descendants() {
+        if let NodeValue::Image(link) = &mut node.data.borrow_mut().value
+            && let Some(url) = image_url(&link.url)
+        {
+            link.url = url;
+        }
         let raw = match &node.data.borrow().value {
             NodeValue::Math(NodeMath {
                 literal,
@@ -281,5 +295,13 @@ mod tests {
     fn collects_image_urls() {
         let rendered = render_fragment("![a](img/a.png) and ![b](https://x.test/b.png)", false);
         assert_eq!(rendered.images, ["img/a.png", "https://x.test/b.png"]);
+    }
+
+    #[test]
+    fn image_url_rewrites_image_sources() {
+        let moved = |url: &str| (url == "../a b.png").then(|| "images/0-a b.png".to_owned());
+        let rendered = render_fragment_with("![a](<../a b.png>) ![b](b.png)", false, &moved);
+        assert!(rendered.html.contains("src=\"images/0-a%20b.png\""));
+        assert!(rendered.html.contains("src=\"b.png\""));
     }
 }

@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -70,12 +70,78 @@ pub fn export_pdf(html: &str, base_dir: &Path, output: &Path, allow_remote: bool
         .context("cannot send HTML to weasyprint")
 }
 
-/// Everything an EPUB holds besides the images.
+/// Everything an EPUB holds.
 pub struct Book<'a> {
     pub title: &'a str,
     pub author: &'a str,
     pub css: &'a str,
     pub rendered: &'a Rendered,
+    pub images: &'a [BookImage],
+}
+
+/// A local image to bundle: the file on disk and its path inside the book.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BookImage {
+    pub source: PathBuf,
+    pub path: String,
+    pub media_type: &'static str,
+    /// Lives outside the Markdown file's folder, so it goes under `images/` with a new URL.
+    pub moved: bool,
+}
+
+/// Sorts image URLs into images to bundle and skipped ones, each with the reason.
+pub fn book_images(urls: &[String], base_dir: &Path) -> (Vec<BookImage>, Vec<String>) {
+    let mut images: Vec<BookImage> = Vec::new();
+    let mut skipped = Vec::new();
+    for url in urls {
+        if url.starts_with("data:") {
+            continue;
+        }
+        if url.contains("://") {
+            skipped.push(format!("{url}: remote images are not bundled"));
+            continue;
+        }
+        let decoded = percent_decode(url);
+        let source = base_dir.join(&decoded);
+        if images.iter().any(|image| image.source == source) {
+            continue;
+        }
+        let media_type = match image_media_type(&decoded) {
+            Ok(media_type) => media_type,
+            Err(reason) => {
+                skipped.push(format!("{url}: {reason}"));
+                continue;
+            }
+        };
+        if !source.is_file() {
+            skipped.push(format!("{url}: file not found"));
+            continue;
+        }
+        let moved = !Path::new(&decoded)
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)));
+        let path = match source.file_name() {
+            // The index keeps two outside images with the same name apart.
+            Some(name) if moved => format!("images/{}-{}", images.len(), name.to_string_lossy()),
+            _ => decoded,
+        };
+        images.push(BookImage {
+            source,
+            path,
+            media_type,
+            moved,
+        });
+    }
+    (images, skipped)
+}
+
+/// The new URL of an image that [`book_images`] moved into `images/`.
+pub fn moved_image_url(images: &[BookImage], base_dir: &Path, url: &str) -> Option<String> {
+    let source = base_dir.join(percent_decode(url));
+    images
+        .iter()
+        .find(|image| image.moved && image.source == source)
+        .map(|image| image.path.clone())
 }
 
 const CONTAINER_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
@@ -87,29 +153,7 @@ const CONTAINER_XML: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 "#;
 
 /// Writes `book` to `output` as an EPUB 3 with a single content document.
-///
-/// Local images are bundled at the same relative path, so the HTML needs no rewriting.
-/// Returns the images left out, each with the reason.
-pub fn export_epub(book: &Book, base_dir: &Path, output: &Path) -> Result<Vec<String>> {
-    let mut skipped = Vec::new();
-    let mut images: Vec<(String, &str)> = Vec::new();
-    for url in &book.rendered.images {
-        if url.starts_with("data:") {
-            continue;
-        }
-        let path = percent_decode(url);
-        if images.iter().any(|(seen, _)| *seen == path) {
-            continue;
-        }
-        match image_media_type(&path) {
-            Ok(_) if !base_dir.join(&path).is_file() => {
-                skipped.push(format!("{url}: file not found"));
-            }
-            Ok(media_type) => images.push((path, media_type)),
-            Err(reason) => skipped.push(format!("{url}: {reason}")),
-        }
-    }
-
+pub fn export_epub(book: &Book, output: &Path) -> Result<()> {
     let svg = if book.rendered.html.contains("<svg") {
         r#" properties="svg""#
     } else {
@@ -121,10 +165,11 @@ pub fn export_epub(book: &Book, base_dir: &Path, output: &Path) -> Result<Vec<St
 <item id="content" href="content.xhtml" media-type="application/xhtml+xml"{svg}/>
 "#
     );
-    for (i, (path, media_type)) in images.iter().enumerate() {
+    for (i, image) in book.images.iter().enumerate() {
         manifest.push_str(&format!(
-            "<item id=\"image-{i}\" href=\"{}\" media-type=\"{media_type}\"/>\n",
-            xml_escape(&href_encode(path))
+            "<item id=\"image-{i}\" href=\"{}\" media-type=\"{}\"/>\n",
+            xml_escape(&href_encode(&image.path)),
+            image.media_type
         ));
     }
 
@@ -226,17 +271,16 @@ pub fn export_epub(book: &Book, base_dir: &Path, output: &Path) -> Result<Vec<St
             .and_then(|()| Ok(zip.write_all(text.as_bytes())?))
             .with_context(|| format!("cannot write {name} to {}", output.display()))?;
     }
-    for (path, _) in &images {
-        let source = base_dir.join(path);
-        let mut image =
-            File::open(&source).with_context(|| format!("cannot read {}", source.display()))?;
-        zip.start_file(format!("OEBPS/{path}"), deflated)
-            .and_then(|()| Ok(io::copy(&mut image, &mut zip)?))
-            .with_context(|| format!("cannot write {} to {}", path, output.display()))?;
+    for image in book.images {
+        let mut file = File::open(&image.source)
+            .with_context(|| format!("cannot read {}", image.source.display()))?;
+        zip.start_file(format!("OEBPS/{}", image.path), deflated)
+            .and_then(|()| Ok(io::copy(&mut file, &mut zip)?))
+            .with_context(|| format!("cannot write {} to {}", image.path, output.display()))?;
     }
     zip.finish()
         .with_context(|| format!("cannot finish {}", output.display()))?;
-    Ok(skipped)
+    Ok(())
 }
 
 /// The document's first heading, or else the file name without extension.
@@ -269,17 +313,8 @@ pub fn default_author() -> String {
     }
 }
 
-/// The EPUB media type of a bundleable image, or why it can't be bundled.
+/// The EPUB media type of an image file, or why it can't be bundled.
 fn image_media_type(path: &str) -> Result<&'static str, &'static str> {
-    if path.contains("://") {
-        return Err("remote images are not bundled");
-    }
-    if !Path::new(path)
-        .components()
-        .all(|part| matches!(part, Component::Normal(_)))
-    {
-        return Err("outside the Markdown file's folder");
-    }
     let extension = Path::new(path)
         .extension()
         .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
@@ -385,13 +420,40 @@ mod tests {
     }
 
     #[test]
-    fn only_local_images_of_epub_types_are_bundled() {
+    fn only_epub_image_types_are_bundled() {
         assert_eq!(image_media_type("img/a.PNG"), Ok("image/png"));
         assert_eq!(image_media_type("a.svg"), Ok("image/svg+xml"));
-        assert!(image_media_type("../a.png").is_err());
-        assert!(image_media_type("/abs/a.png").is_err());
-        assert!(image_media_type("https://x.test/a.png").is_err());
         assert!(image_media_type("a.bmp").is_err());
+    }
+
+    #[test]
+    fn outside_images_move_under_images_and_get_a_new_url() {
+        let dir = std::env::temp_dir().join(format!("uitdraai-book-{}", std::process::id()));
+        let docs = dir.join("docs");
+        fs::create_dir_all(docs.join("img")).unwrap();
+        fs::write(docs.join("img/in.png"), "").unwrap();
+        fs::write(dir.join("out.png"), "").unwrap();
+        let urls = [
+            "img/in.png",
+            "../out.png",
+            "../out.png",
+            "gone.png",
+            "a.bmp",
+        ]
+        .map(str::to_owned);
+
+        let (images, skipped) = book_images(&urls, &docs);
+        let paths: Vec<(&str, bool)> = images
+            .iter()
+            .map(|image| (image.path.as_str(), image.moved))
+            .collect();
+        assert_eq!(paths, [("img/in.png", false), ("images/1-out.png", true)]);
+        assert_eq!(skipped.len(), 2);
+        assert_eq!(
+            moved_image_url(&images, &docs, "../out.png").as_deref(),
+            Some("images/1-out.png")
+        );
+        assert_eq!(moved_image_url(&images, &docs, "img/in.png"), None);
     }
 
     #[test]
