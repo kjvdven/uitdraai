@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use comrak::nodes::{NodeMath, NodeValue};
-use comrak::options::{Plugins, RenderPlugins};
+use comrak::options::Plugins;
 use comrak::plugins::syntect::{SyntectAdapter, SyntectAdapterBuilder};
 use comrak::{Anchorizer, Arena, Options, format_html_with_plugins, parse_document};
 
@@ -58,12 +58,8 @@ pub fn render_fragment(markdown: &str, allow_html: bool) -> Rendered {
         &*OPTIONS_SAFE
     };
     let adapter: &SyntectAdapter = &ADAPTER;
-    let plugins = Plugins {
-        render: RenderPlugins {
-            codefence_syntax_highlighter: Some(adapter),
-            ..Default::default()
-        },
-    };
+    let mut plugins = Plugins::default();
+    plugins.render.codefence_syntax_highlighter = Some(adapter);
     let arena = Arena::new();
     let root = parse_document(&arena, markdown, options);
     let mut mermaid_blocks = 0;
