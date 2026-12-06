@@ -1,7 +1,7 @@
 use std::sync::LazyLock;
 
 use comrak::nodes::{NodeMath, NodeValue};
-use comrak::options::{Plugins, RenderPlugins};
+use comrak::options::Plugins;
 use comrak::plugins::syntect::{SyntectAdapter, SyntectAdapterBuilder};
 use comrak::{Anchorizer, Arena, Options, format_html_with_plugins, parse_document};
 
@@ -27,6 +27,8 @@ pub struct Heading {
 pub struct Rendered {
     pub html: String,
     pub headings: Vec<Heading>,
+    /// Image URLs as written in the Markdown, for exports that bundle them.
+    pub images: Vec<String>,
 }
 
 static ADAPTER: LazyLock<SyntectAdapter> =
@@ -52,22 +54,32 @@ fn comrak_options(allow_html: bool) -> Options<'static> {
 
 /// Renders Markdown to an HTML fragment, without the surrounding page.
 pub fn render_fragment(markdown: &str, allow_html: bool) -> Rendered {
+    render_fragment_with(markdown, allow_html, &|_| None)
+}
+
+/// Like [`render_fragment`], but an image gets the URL `image_url` returns for it, if any.
+pub fn render_fragment_with(
+    markdown: &str,
+    allow_html: bool,
+    image_url: &dyn Fn(&str) -> Option<String>,
+) -> Rendered {
     let options = if allow_html {
         &*OPTIONS_UNSAFE
     } else {
         &*OPTIONS_SAFE
     };
     let adapter: &SyntectAdapter = &ADAPTER;
-    let plugins = Plugins {
-        render: RenderPlugins {
-            codefence_syntax_highlighter: Some(adapter),
-            ..Default::default()
-        },
-    };
+    let mut plugins = Plugins::default();
+    plugins.render.codefence_syntax_highlighter = Some(adapter);
     let arena = Arena::new();
     let root = parse_document(&arena, markdown, options);
     let mut mermaid_blocks = 0;
     for node in root.descendants() {
+        if let NodeValue::Image(link) = &mut node.data.borrow_mut().value
+            && let Some(url) = image_url(&link.url)
+        {
+            link.url = url;
+        }
         let raw = match &node.data.borrow().value {
             NodeValue::Math(NodeMath {
                 literal,
@@ -111,12 +123,23 @@ pub fn render_fragment(markdown: &str, allow_html: bool) -> Rendered {
             _ => None,
         })
         .collect();
+    let images = root
+        .descendants()
+        .filter_map(|node| match &node.data.borrow().value {
+            NodeValue::Image(link) => Some(link.url.clone()),
+            _ => None,
+        })
+        .collect();
     let mut html = String::new();
     // Writing into a String cannot fail; an error here would be a comrak bug.
     if format_html_with_plugins(root, options, &mut html, &plugins).is_err() {
         html.clear();
     }
-    Rendered { html, headings }
+    Rendered {
+        html,
+        headings,
+        images,
+    }
 }
 
 /// Renders Markdown to a complete HTML page with the given CSS inlined.
@@ -129,6 +152,7 @@ pub fn render_page(markdown: &str, css: &str, opts: RenderOptions) -> Rendered {
     let Rendered {
         html: body,
         headings,
+        images,
     } = render_fragment(markdown, opts.allow_html);
     let html = format!(
         r#"<!DOCTYPE html>
@@ -147,7 +171,11 @@ pub fn render_page(markdown: &str, css: &str, opts: RenderOptions) -> Rendered {
 </html>
 "#
     );
-    Rendered { html, headings }
+    Rendered {
+        html,
+        headings,
+        images,
+    }
 }
 
 #[cfg(test)]
@@ -261,5 +289,19 @@ mod tests {
         );
         assert!(rendered.html.contains("<h3 id=\"bold-step\">"));
         assert!(rendered.html.contains("<h2 id=\"setup-1\">"));
+    }
+
+    #[test]
+    fn collects_image_urls() {
+        let rendered = render_fragment("![a](img/a.png) and ![b](https://x.test/b.png)", false);
+        assert_eq!(rendered.images, ["img/a.png", "https://x.test/b.png"]);
+    }
+
+    #[test]
+    fn image_url_rewrites_image_sources() {
+        let moved = |url: &str| (url == "../a b.png").then(|| "images/0-a b.png".to_owned());
+        let rendered = render_fragment_with("![a](<../a b.png>) ![b](b.png)", false, &moved);
+        assert!(rendered.html.contains("src=\"images/0-a%20b.png\""));
+        assert!(rendered.html.contains("src=\"b.png\""));
     }
 }
