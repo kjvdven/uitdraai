@@ -4,8 +4,8 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
-use notify_debouncer_mini::new_debouncer;
 use notify_debouncer_mini::notify::RecursiveMode;
+use notify_debouncer_mini::{DebouncedEventBatch, new_debouncer};
 
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
@@ -31,10 +31,11 @@ pub fn watch(file: &Path, mut on_change: impl FnMut()) -> Result<()> {
     // Only a new modification time counts as a save.
     let mut last_modified = modified(&file);
     for result in rx {
-        let events = result.context("file watcher failed")?;
-        if !events
-            .iter()
-            .any(|event| event.path.file_name() == Some(name))
+        // A rescan means events were missed, so let the modification time decide.
+        if let DebouncedEventBatch::Events(events) = result.context("file watcher failed")?
+            && !events
+                .iter()
+                .any(|event| event.path.file_name() == Some(name))
         {
             continue;
         }
